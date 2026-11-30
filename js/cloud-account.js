@@ -96,7 +96,11 @@
    return rememberAccount(result);
   }
   if(route==='state'){
-   const result=validateResult(await FP.cloudRpc('fanplay_demo_save',{p_player_id:body.username,p_revision:body.revision,p_state:body.state}));
+   const hasSeason=state=>state?.career?.rules===9||
+    state?.careerHistory?.some(career=>career?.rules===9)||
+    state?.savedCareers?.some(entry=>entry?.career?.rules===9);
+   const rpc=hasSeason(body.state)||hasSeason(FP.data)?'fanplay_demo_save_season':'fanplay_demo_save';
+   const result=validateResult(await FP.cloudRpc(rpc,{p_player_id:body.username,p_revision:body.revision,p_state:body.state}));
    if(result.username!==body.username||result.revision!==body.revision+1)throw new Error('저장 응답을 확인하지 못했어요. 새로고침해 주세요.');
    return result;
   }

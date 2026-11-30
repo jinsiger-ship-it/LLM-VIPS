@@ -10,15 +10,20 @@ const demoAuthRoutes=['login','register','login-team'];
 let backupPreview=null;
 let rankings={position:'투수',entries:[],mine:[],owner:null,error:'',loading:false,request:0};
 let careerTimer, careerPaused=false, careerSaving=false;
-let careerBroadcast;
+let careerBroadcast, seasonPlayback;
+const seasonDuration = 2500;
+const seasonStages = [
+  ['전반기', '전반기 경기를 진행하고 있어요.'],
+  ['후반기', '후반기 경기를 진행하고 있어요.'],
+  ['가을야구', '가을야구 진출 여부를 확인하고 있어요.']
+];
 let decorationTab='frame', showAllDecorations=false;
 FP.openDecorationEditor = () => {
  const ticket=FP.data.tickets.find(t=>t.id===FP.data.profile.featuredTicketId)||FP.data.tickets[0];
  if(ticket)openTicketDraft(ticket,2);
  if(location.hash==='#create')render();else location.hash='create';
 };
-let guestMatches=[],matchResults=guestMatches,matchOwner=null;
-let matchImportReport=null;
+let matchResults=[],matchOwner=null;
 let appliedMatch = null;
 const kboLookupState = new WeakMap();
 const matchSummary = match => `${match.home} ${match.homeScore}–${match.awayScore} ${match.away} · ${match.stadium}`;
@@ -128,12 +133,9 @@ function resultPicker() {
   const matches = FP.matchesAt(matchResults, draft.date, draft.stadium.trim());
   const selectedMatch = appliedMatch?.draft === draft ? appliedMatch.match.id : '';
   const applied = matches.find(match => match === appliedMatch?.match && match.id === selectedMatch);
-  const status = !matchResults.length ? (FP.cloudMode || document.body?.hasAttribute('data-kbo-lookup') ? ''
-    : '경기 결과 파일을 불러오면 날짜별 경기 자동 입력을 사용할 수 있어요.')
-    : !stadiums.length ? '이 날짜에 등록된 종료 경기가 없어요. 직접 입력할 수 있어요.'
+  const status = !matchResults.length ? '' : !stadiums.length ? '이 날짜에 등록된 종료 경기가 없어요. 직접 입력할 수 있어요.'
     : '구장을 고르면 팀과 최종 점수가 채워져요.';
   return `${status ? `<p class="muted" role="status">${status}</p>` : ''}
-    ${matchImportReport?`<details open><summary>추가 ${matchImportReport.added} · 갱신 ${matchImportReport.updated} · 중복 ${matchImportReport.duplicate} · 오류 ${matchImportReport.errors.length}</summary>${matchImportReport.errors.map(error=>`<p>${E(error)}</p>`).join('')}</details>`:''}
     ${stadiums.length ? `<label>경기 구장 선택
       <select data-result-venue><option value="">구장 선택</option>
       ${stadiums.map(stadium => `<option value="${E(stadium)}" ${stadium === draft.stadium ? 'selected' : ''}>${E(stadium)}</option>`).join('')}
@@ -164,7 +166,7 @@ function refreshMatchPicker(form) {
   document.querySelector('#ticket-preview').innerHTML = FP.ticket({ ...draft, home: draft.home || '홈 팀', away: draft.away || '원정 팀' });
 }
 
-app.addEventListener('change', async event => {
+app.addEventListener('change', event => {
   const target = event.target;
   const form = target.closest('#ticket-form');
   if (!form?.querySelector('[data-result-picker]')) return;
@@ -175,30 +177,6 @@ app.addEventListener('change', async event => {
   if (target.matches('[data-kbo-match]')) {
     const match = kboLookupState.get(form)?.matches.find(row => row.id === target.value);
     if (match) useKboMatch(form, match);
-    return;
-  }
-  if (target.matches('[data-result-file]')) {
-    const file = target.files[0];
-    if (!file) return;
-    const owner=FP.account.username;
-    target.disabled = true;
-    try {
-      if (file.size > 1024 * 1024) throw new Error('1MB 이하의 경기 결과 파일을 선택해 주세요.');
-      const imported = FP.parseMatchResults(await file.text(),false,true);
-      if(owner!==FP.account.username||FP.account.restorePending)return;
-      const report=FP.mergeMatchResults(owner?FP.loadMatchResults(localStorage):guestMatches,imported);
-      if(owner&&(report.added||report.updated))localStorage.setItem(FP.matchResultsKey,JSON.stringify(report.matches));
-      if(!owner)guestMatches=report.matches;
-      matchImportReport=report;
-      matchResults=report.matches;
-      if (form.isConnected) refreshMatchPicker(form);
-      FP.toast(`경기 ${report.added}건 추가 · ${report.updated}건 갱신 · ${report.errors.length}건 오류`);
-    } catch (error) {
-      FP.toast(error instanceof SyntaxError ? '올바른 JSON 파일을 선택해 주세요.' : error.message);
-    } finally {
-      target.value = '';
-      target.disabled = false;
-    }
     return;
   }
   if (target.matches('[data-result-match]')) {
@@ -309,7 +287,6 @@ function editor(){
  const title=['어떤 경기였나요?','나만의 한 장으로','완성 티켓'][formStage-1];
  const back=draft.mode==='커리어'?'<a class="btn secondary" href="#collection">수집함으로</a>':button('경기 기록 수정','stage','1','secondary');
  const primary=text=>`<button class="btn" type="submit" ${photoBusy||savingTicket===draft?'disabled':''}>${text}</button>`;
- const fileImport='<details class="ticket-disclosure"><summary>경기 결과 파일 불러오기</summary><label>경기 결과 파일<input type="file" data-result-file accept=".json,application/json"></label></details>';
  const record=()=>`<section class="ticket-step-section ticket-lookup">
    ${field('경기 날짜','date',draft.date,'date','required')}${kboLookupPanel()}<div data-result-picker>${resultPicker()}</div>
   </section><section class="ticket-step-section ticket-fields" aria-label="경기 정보">
@@ -318,7 +295,7 @@ function editor(){
    <div class="ticket-team">${field('원정 팀','away',draft.away,'text','maxlength="40" required')}${field('원정 점수','as',draft.as,'number','min="0" max="99" inputmode="numeric" required')}</div>
    <label>관람 방식<select name="mode"><option ${draft.mode==='직관'?'selected':''}>직관</option><option ${draft.mode==='중계'?'selected':''}>중계</option></select></label>
   </section><div class="ticket-step-section ticket-extras">
-   ${fileImport}<details class="ticket-disclosure" ${draft.note||draft.tag?'open':''}><summary>태그와 한 줄 감상</summary>
+   <details class="ticket-disclosure" ${draft.note||draft.tag?'open':''}><summary>태그와 한 줄 감상</summary>
    ${field('태그','tag',draft.tag,'text','maxlength="30" placeholder="예: 첫 직관"')}<label>한 줄 감상<textarea name="note" maxlength="180">${E(draft.note)}</textarea></label></details>
    <details class="ticket-disclosure ticket-preview-fold"><summary>입력한 티켓 미리보기</summary>${ticketPreview(false)}</details>
   </div><div class="ticket-step-actions"><p data-ticket-record-status class="ticket-feedback" role="status"></p>${primary('꾸미기로 →')}</div>`;
@@ -457,7 +434,7 @@ function recordScreen(){return FP.account.username?
  `<a class="text-link" href="#profile">‹ 마이</a>${heading('','기록 파일 관리','로그인하면 기록을 내려받거나 복원할 수 있어요.')}<a class="btn" href="#${FP.cloudMode?'login':'profile'}">로그인</a>`;}
 function profileEdit(){const d=FP.data;return `<a class="text-link" href="#profile">← 마이페이지</a>${heading('MY PAGE','회원정보 수정')}<form id="profile-form" class="panel">${field('닉네임','nickname',d.profile.nickname,'text','maxlength="24" required')}<label>응원팀 테마<select name="team">${FP.teams.map(t=>`<option value="${t[0]}" ${d.profile.team===t[0]?'selected':''}>${t[1]}</option>`).join('')}</select></label><label>전시할 칭호<select name="title"><option value="">칭호 없음</option>${FP.titles.filter(t=>d.inventory.titleIds.includes(t.id)).map(t=>`<option value="${t.id}" ${d.profile.selectedTitleId===t.id?'selected':''}>${t.name}</option>`).join('')}</select></label><button class="btn" type="submit">회원정보 저장</button></form>`;}
 function careerSummary(career) {
-  if([6,7,8].includes(career.rules)) return storySummary(career);
+  if([6,7,8,9].includes(career.rules)) return storySummary(career);
   const ticketId = `career-${career.id}`;
   const saved = FP.data.tickets.some(ticket => ticket.id===ticketId);
   return `<h3>${FP.careerConclusion(career)}</h3>
@@ -470,7 +447,7 @@ function careerArchive() {
   const history = FP.data.careerHistory;
   const saved=FP.data.savedCareers||[];
   const drafts=FP.data.savedDrafts||[];
-  const shelf=(saved.length?`<details class="panel career-shelf"><summary>잠시 쉬고 있는 선수 ${saved.length}명</summary>${saved.map(x=>`<article><p><b>${E(x.career.name)}</b> · ${x.career.position} · ${x.career.step}시즌</p>${button('이 선수 이어하기','career-resume',x.id,'secondary')}${x.career.retired&&FP.account.username&&FP.communityMode?button('선수 랭킹에 올리기','ranking-register',x.career.id,'secondary'):''}</article>`).join('')}</details>`:'')+
+  const shelf=(saved.length?`<details class="panel career-shelf"><summary>잠시 쉬고 있는 선수 ${saved.length}명</summary>${saved.map(x=>`<article><p><b>${E(x.career.name)}</b> · ${x.career.position} · ${x.career.step}시즌</p>${button('이 선수 이어하기','career-resume',x.id,'secondary')}${x.career.retired&&(x.career.rules!==9||x.career.step>=7)&&FP.account.username&&FP.communityMode?button('선수 랭킹에 올리기','ranking-register',x.career.id,'secondary'):''}</article>`).join('')}</details>`:'')+
     (drafts.length?`<details class="panel"><summary>보관한 선수 후보 ${drafts.length}개</summary>${drafts.map((item,index)=>button('후보 묶음 '+(index+1)+' 열기','career-draft-resume',item.id,'secondary')).join('')}</details>`:'');
   if (!history.length) return shelf;
   return `${shelf}<details class="panel career-archive"><summary>지난 선수 기록 ${history.length}명</summary>
@@ -557,13 +534,16 @@ function careerLobby() {
 }
 
 function storySummary(c) {
+ if(c.rules===9&&c.step===0)return '<p>첫 시즌을 마치기 전에 은퇴했어요. 완료한 경기 기록은 없어요.</p>';
  const rewards=FP.storyRewardIds(c),options=FP.careerTitleOptions(c);
  const ending=c.farewell==='ring'?(c.champion?'마지막 우승 도전이 결실을 맺었어요.':'우승에는 닿지 못했지만 마지막 승부를 끝까지 이어갔어요.'):c.farewell==='mentor'?'후배들과 경험을 나누며 마지막 시즌을 마쳤어요.':c.farewell==='home'?'익숙한 홈 팬들 앞에서 마지막 인사를 건넸어요.':'일곱 시즌의 기록을 남기고 새로운 일상을 시작해요.';
  const memory={team:'함께한 동료들의 이름을 마지막 사진에 적었어요.',challenge:'가장 치열했던 승부를 마지막 사진에 적었어요.',fans:'팬들에게 고마운 마음을 마지막 사진에 적었어요.'}[c.flags.memory];
- return `<div class="retirement-summary"><h3>${E(FP.careerConclusion(c))}</h3><p><b>${FP.careerRecord(c)}</b></p><p>${ending}</p>${memory?`<p class="muted">${memory}</p>`:''}
+ const league=c.rules===9?`<p>${c.step}시즌 · 우승 ${c.log.filter(row=>row.team.result==='우승').length}회</p>
+   ${seasonResult([...c.log].sort((a,b)=>Number(b.team.result==='우승')-Number(a.team.result==='우승')||a.team.rank-b.team.rank)[0],c)}`:`<p>${ending}</p>`;
+ return `<div class="retirement-summary"><h3>${E(FP.careerConclusion(c))}</h3><p><b>${FP.careerRecord(c)}</b></p>${league}${memory?`<p class="muted">${memory}</p>`:''}
   <h3>나를 기억할 호칭</h3><p class="muted">기록과 선택을 보고 추천했어요. 하나를 골라 프로필에 전시하세요.</p><div class="title-options">${options.map(t=>`<button class="title-option ${c.selectedTitleId===t.id?'selected':''}" data-action="career-title" data-value="${c.id}:${t.id}" aria-pressed="${c.selectedTitleId===t.id}"><b>${t.name} ${c.selectedTitleId===t.id?'✓':''}</b><small>${t.reason}</small></button>`).join('')}</div>
   <h3>이번 커리어의 장식 ${rewards.length}개</h3><div class="reward-chips">${rewards.map(id=>{const i=FP.items.find(x=>x.id===id);return `<span title="${i.condition}">${i.icon} ${i.name}</span>`;}).join('')}</div><p class="muted">이미 보유한 장식은 중복으로 쌓이지 않아요.</p><button type="button" class="btn secondary" data-action="reward-decorate">내 티켓에 꾸미기</button>
-  ${FP.account.username&&FP.communityMode?button('선수 랭킹에 올리기','ranking-register',c.id,'secondary'):''}</div>`;
+  ${FP.account.username&&FP.communityMode&&(c.rules!==9||c.step>=7)?button('선수 랭킹에 올리기','ranking-register',c.id,'secondary'):''}</div>`;
 }
 
 function rankingScreen(){
@@ -604,16 +584,75 @@ function storyGame(c) {
  <section class="panel story-scene">${c.retired?`<h2>은퇴 결산</h2>${storySummary(c)}<div class="actions">${button('다음 선수 만들기','career-draft')}</div>`:
  c.pending?`<div class="decision-scene"><img src="assets/broadcast/${c.position==='투수'?'pitch-ready':'bat-ready'}.webp" alt=""></div><div class="eyebrow">${c.pending.category}</div><h2 tabindex="-1" data-decision-title>${c.pending.title}</h2><p>${c.pending.prompt}</p><div class="choices">${c.pending.choices.map((ch,i)=>`<button type="button" data-action="auto-choice" data-value="${version}:${i}"><div><strong>${ch.label}</strong><small>${ch.hint}</small></div><b aria-hidden="true">›</b></button>`).join('')}</div>`:
  `<div class="career-broadcast" aria-label="가상 경기 중계">${broadcastPlayer(playbackFor(c))}</div><p class="career-news" role="status">${E(c.news)}</p><div class="actions playback-controls">${button(careerPaused?'계속 진행':'일시정지','auto-pause','','secondary')}${button('다음 선택까지','auto-skip',version)}</div>`}</section>
- ${[6,8].includes(c.rules)?`<details class="panel ability-details"><summary>선수 능력치 · ${c.hand}</summary><div class="draft-values">${FP.careerAbilityLabels(c.position).map((label,i)=>`<span><small>${label}</small><strong>${c.abilities[i]}</strong></span>`).join('')}</div><p class="muted">컨디션은 별도로 관리해요. 시작 성향과 은퇴 호칭은 다를 수 있어요.</p></details>`:''}<section class="panel compact-player"><div class="section-title"><b>현재 성향</b><span>${FP.careerStyle(c)}</span></div><div class="compact-stats">${c.stats.map((n,i)=>`<div><small>${labels[i]}</small><b>${n}</b><progress aria-label="${labels[i]}" value="${n}" max="100"></progress></div>`).join('')}${c.position==='타자'?`<div><small>주루</small><b>${c.speed}</b><progress aria-label="주루" value="${c.speed}" max="100"></progress></div>`:''}</div></section>
+ ${[6,8,9].includes(c.rules)?`<details class="panel ability-details"><summary>선수 능력치 · ${c.hand}</summary><div class="draft-values">${FP.careerAbilityLabels(c.position).map((label,i)=>`<span><small>${label}</small><strong>${c.abilities[i]}</strong></span>`).join('')}</div><p class="muted">컨디션은 별도로 관리해요. 시작 성향과 은퇴 호칭은 다를 수 있어요.</p></details>`:''}<section class="panel compact-player"><div class="section-title"><b>현재 성향</b><span>${FP.careerStyle(c)}</span></div><div class="compact-stats">${c.stats.map((n,i)=>`<div><small>${labels[i]}</small><b>${n}</b><progress aria-label="${labels[i]}" value="${n}" max="100"></progress></div>`).join('')}${c.position==='타자'?`<div><small>주루</small><b>${c.speed}</b><progress aria-label="주루" value="${c.speed}" max="100"></progress></div>`:''}</div></section>
  <details class="panel history"><summary>기록과 선택 모아 보기 · ${c.log.length}시즌</summary><p><b>${FP.careerRecord(c)}</b></p>${c.duels.some(x=>x.rival)?`<p>라이벌 상대 전적 · ${c.duels.filter(x=>x.rival&&x.success).length}승 ${c.duels.filter(x=>x.rival&&!x.success).length}패</p>`:''}
  ${c.log.map(e=>`<p><b>${e.season}시즌 · ${e.club} · ${FP.careerRoles[e.role]}</b><br>${FP.careerRecord(c,[e])}</p>`).join('')}
  ${c.story.map(e=>`<article class="story-entry"><small>${e.season}시즌 · ${e.title}</small><b>${e.choice}</b><p>${e.result}</p></article>`).join('')||'<p>첫 선택을 기다리고 있어요.</p>'}</details>${careerArchive()}`;
 }
 
+function seasonResult(entry,c) {
+ const {rank,result,rounds,contribution,condition}=entry.team;
+ return `<section class="season-result"><h3>${entry.season}시즌 · ${E(entry.club)}</h3>
+  <p><strong>정규시즌 ${rank}위 · ${result}</strong></p><p>${FP.careerRecord(c,[entry])}</p>
+  <p>팀 순위 기여 ${contribution>0?'+':''}${contribution} · 시즌 종료 컨디션 ${condition}</p>
+  ${rounds.length?`<ul>${rounds.map(round=>`<li>${round.name} · ${E(round.opponent)} 상대 ${round.won?'승리':'패배'}</li>`).join('')}</ul>`:''}</section>`;
+}
+function seasonProgress(c) {
+ const version = c.id + ':' + c.moves.length;
+ if (seasonPlayback?.version !== version) seasonPlayback = {version, startedAt: null};
+ const elapsed = seasonPlayback.startedAt === null ? 0 : Math.min(seasonDuration, performance.now() - seasonPlayback.startedAt);
+ const stage = Math.min(seasonStages.length - 1, Math.floor(elapsed * seasonStages.length / seasonDuration));
+ return {elapsed, stage};
+}
+
+function seasonProgressMarkup(c) {
+ const {elapsed, stage} = seasonProgress(c);
+ return '<div class="season-progress"><p data-season-message role="status">' + seasonStages[stage][1] + '</p>' +
+  '<ol class="season-progress-stages" aria-label="시즌 진행 단계">' + seasonStages.map(([label], index) =>
+    '<li' + (index < stage ? ' class="done"' : index === stage ? ' aria-current="step"' : '') + '>' + label + '</li>').join('') +
+  '</ol><progress aria-label="시즌 진행률" max="' + seasonDuration + '" value="' + elapsed +
+  '"></progress><span aria-hidden="true" data-season-percentage>' + Math.floor(elapsed * 100 / seasonDuration) + '%</span></div>';
+}
+
+function updateSeasonProgress(elapsed, stage) {
+ const progress = app.querySelector('.season-progress');
+ if (!progress) return;
+ progress.querySelector('progress').value = elapsed;
+ progress.querySelector('[data-season-percentage]').textContent = Math.floor(elapsed * 100 / seasonDuration) + '%';
+ const message = progress.querySelector('[data-season-message]');
+ if (message.textContent === seasonStages[stage][1]) return;
+ message.textContent = seasonStages[stage][1];
+ progress.querySelectorAll('li').forEach((item, index) => {
+   item.classList.toggle('done', index < stage);
+   if (index === stage) item.setAttribute('aria-current','step');
+   else item.removeAttribute('aria-current');
+ });
+}
+
+function seasonGame(c) {
+ const version=`${c.id}:${c.moves.length}`;
+ const last=c.log.at(-1),progress=c.phase==='season';
+ const content=c.retired?`<h2>은퇴 결산</h2>${storySummary(c)}<div class="actions">${button('다음 선수 만들기','career-draft')}</div>`:
+  progress?`<h2>${c.step+1}시즌 진행 중</h2>${seasonProgressMarkup(c)}
+   ${careerPaused?'<p role="status">시즌 기록을 저장하지 못했어요.</p>'+button('다시 진행','auto-pause','', 'secondary'):''}`:
+  `${seasonResult(last,c)}${c.pending?`<h2>${c.pending.title}</h2><div class="choices">${c.pending.choices.map((ch,i)=>
+   `<button type="button" data-action="auto-choice" data-value="${version}:${i}"><div><strong>${E(ch.label)}</strong>
+   <small>${E(FP.seasonChoiceEffects(ch,c.choiceBaseline,c.position).join(' · '))}</small><small>${E(ch.hint)}</small></div><b aria-hidden="true">›</b></button>`).join('')}</div>`:
+   `<h2>선택 결과</h2><p><b>${E(c.story.at(-1).choice)}</b></p><p>${E(c.story.at(-1).result)}</p>
+   ${button('다음 시즌','auto-choice',version+':-2')}`}`;
+ return `${heading('PLAYER CAREER',E(c.name)+'의 야구 인생',E(c.club)+' · '+FP.careerRoles[c.role])}
+  <section class="panel story-scene season-story">${content}
+  ${c.retired?'':`<div class="actions season-retirement">${button('즉시 은퇴','career-retire',version,'quiet')}</div>`}</section>
+  <details class="panel ability-details"><summary>선수 능력치 · ${c.hand}</summary><div class="draft-values">
+  ${FP.careerAbilityLabels(c.position).map((label,i)=>`<span><small>${label}</small><strong>${c.abilities[i]}</strong></span>`).join('')}
+  </div><p>컨디션 ${c.stats[2]}</p></details>
+  ${c.log.length?`<details class="panel history"><summary>시즌 기록 · ${c.log.length}시즌</summary>${c.log.map(entry=>seasonResult(entry,c)).join('')}</details>`:''}${careerArchive()}`;
+}
 function game() {
   const career = FP.data.career;
   if (!career) return careerLobby();
-  if ([6,7,8].includes(career.rules)) return storyGame(career);
+  if (career.rules===9) return seasonGame(career);
+  if ([6,7,8,9].includes(career.rules)) return storyGame(career);
   const upgrade=`<div class="notice"><p>이 선수는 이전 규칙으로 이어갈 수 있어요. 새 커리어에서는 다양한 사건과 장식 보상을 만날 수 있어요.</p>${button('현재 선수 보관하고 새 방식 시작','career-fresh','','secondary')}</div>`;
   if ([3,4,5].includes(career.rules)) return upgrade+autoGame(career);
   if (career.rules!==2) return upgrade+legacyGame(career)+careerArchive();
@@ -766,9 +805,18 @@ function scheduleCareer() {
   const c = FP.data.career;
   const video = app.querySelector?.('.broadcast-clip');
   if (location.hash!=='#game' || document.hidden || careerPaused || careerSaving || FP.account.checking || FP.account.busy ||
-    ![3,4,5,6,7,8].includes(c?.rules) || c.pending || c.retired) {
+    ![3,4,5,6,7,8,9].includes(c?.rules) || c.pending || c.retired || c.phase==='review') {
     if (video) video.pause();
     if (careerBroadcast) careerBroadcast.movingAt = null;
+    return;
+  }
+  if(c.rules===9){
+    seasonProgress(c);
+    seasonPlayback.startedAt ??= performance.now();
+    const {elapsed, stage} = seasonProgress(c);
+    updateSeasonProgress(elapsed, stage);
+    if(elapsed>=seasonDuration){void advanceTimeline(c.id,c.moves.length,-1);return;}
+    careerTimer=setTimeout(scheduleCareer,Math.min(50,seasonDuration-elapsed));
     return;
   }
   const playback = playbackFor(c);
@@ -805,8 +853,7 @@ const screens={home,create:editor,collection,game,ranking:rankingScreen,communit
 function render() {
   if(matchOwner!==FP.account.username){
     matchOwner=FP.account.username;
-    matchResults=matchOwner?FP.loadMatchResults(localStorage):guestMatches;
-    matchImportReport=null;
+    matchResults=matchOwner?FP.loadMatchResults(localStorage):[];
     appliedMatch=null;
   }
   theme();
@@ -1076,6 +1123,15 @@ if(a==='ranking-register'||a==='ranking-cancel'){
  finally{FP.account.busy=false;}
  return;
 }
+if(a==='career-retire'){
+ const c=FP.data.career;
+ if(careerSaving||FP.account.busy||FP.account.checking||c?.rules!==9||c.retired||v!==c.id+':'+c.moves.length)return;
+ const detail=c.step?`완료한 ${c.step}시즌까지 은퇴 기록으로 남아요.`:'완료한 시즌 없이 은퇴해요.';
+ if(confirm(`${c.name} 선수를 즉시 은퇴시킬까요?\n${detail} 은퇴하면 이 선수로 다시 뛸 수 없어요.`)){
+  await advanceTimeline(c.id,c.moves.length,FP.earlyRetirementMove);
+ }
+ return;
+}
 if(a==='auto-pause'){careerPaused=!careerPaused;render();}
 if(a==='auto-choice'||a==='auto-skip') {
  const [id,version,choice] = v.split(':');
@@ -1132,7 +1188,7 @@ if(a==='decoration-info'){
 }
 if(a==='career-ticket') {
  const career = [FP.data.career,...FP.data.careerHistory].find(candidate => candidate?.id===v);
- if(![6,7,8].includes(career?.rules) && FP.careerComplete(career) && !FP.data.tickets.some(ticket => ticket.id===`career-${v}`) &&
+ if(![6,7,8,9].includes(career?.rules) && FP.careerComplete(career) && !FP.data.tickets.some(ticket => ticket.id===`career-${v}`) &&
   await FP.saveTicket(FP.careerTicket(career,new Date().toLocaleDateString('sv-SE')))) {
    filter='커리어';
    location.hash='collection';
@@ -1207,14 +1263,12 @@ window.addEventListener('hashchange',()=>{
 function resetGuestVisit(){
  FP.guestData=FP.defaults();
  guestTicketDraft=null;
- guestMatches=[];
  pendingShare=null;
  if(FP.account.username)return;
  FP.data=FP.guestData;
- matchResults=guestMatches;
- matchImportReport=null;
+ matchResults=[];
  appliedMatch=null;
- draft=null;formStage=1;careerBroadcast=null;
+ draft=null;formStage=1;careerBroadcast=null;seasonPlayback=null;
  render();
 }
 window.addEventListener('pageshow',event=>{if(event.persisted)resetGuestVisit();});
